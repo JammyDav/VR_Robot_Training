@@ -3,7 +3,7 @@ import { fk } from '../kinematics/chain';
 import { Emitter } from '../events';
 
 /** Names the learner can pick when renaming a taught point. */
-export const SUGGESTED_NAMES = ['pSafe', 'pHome', 'pApproDispenser', 'pDispenser', 'pApproReader', 'pReader'] as const;
+export const SUGGESTED_NAMES = ['pSafe', 'pHome', 'pApproDispenser', 'pDispenser', 'pApproReader', 'pReader', 'pStackIn', 'pStackOut'] as const;
 
 export interface TaughtPoint {
   name: string;

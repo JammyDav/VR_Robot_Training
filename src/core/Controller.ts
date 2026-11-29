@@ -1,6 +1,7 @@
 import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
 import { JOINT_COUNT, MANUAL_TCP_CAP_MMPS } from '../config/robotSpec';
 import { POINT_MOVE_MDESC } from '../config/motionSpec';
+import { STACKERS } from '../config/cellLayout';
 import { Robot } from './robot/Robot';
 import { JogEngine, type JogCommand, type JogInfo } from './motion/jog';
 import { MoveJ, type Move } from './motion/moves';
@@ -100,6 +101,8 @@ export class Controller {
       trayIn: () => this.cell.trayIn(this.tcpWorld()),
       trayState: () => this.cell.trayState,
       readerState: () => this.cell.reader.state,
+      stackCount: (w) => this.cell.stackCount(w),
+      stackCapacity: () => STACKERS.capacity,
       fault: (m) => this.setFault(m),
       faulted: () => !!this.fault || this.estop,
       mayProceed: () => this.programMayMove(),
@@ -298,6 +301,8 @@ export class Controller {
     if (this.fault) return 'Clear the fault first (RESET).';
     if (this.mode === 'manual') return 'Switch to Manual test (with the enabling device) or Local to run.';
     if (!this.program.steps.length) return 'The program is empty.';
+    const structure = this.program.structureError();
+    if (structure) return structure;
     return null;
   }
 

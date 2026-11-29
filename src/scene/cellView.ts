@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { PlateVisual } from './plateMesh';
+import { PlateField } from './plateField';
 import type { Controller } from '../core/Controller';
 import type { DispenserHandles, ReaderHandles } from './instruments';
 import { SIGNAL, BRAND } from '../config/brand';
@@ -12,13 +12,8 @@ import { makeText } from '../ui/text';
  * status LEDs, and markers for taught points.
  */
 export function createCellView(scene: THREE.Scene, ctl: Controller, dispenser: DispenserHandles, reader: ReaderHandles) {
-  const pool: PlateVisual[] = [];
-  for (let i = 0; i < 3; i++) {
-    const v = new PlateVisual();
-    v.visible = false;
-    scene.add(v);
-    pool.push(v);
-  }
+  const plates = new PlateField();
+  scene.add(plates);
 
   // Taught-point markers: small spheres at each point's TCP, selected one highlighted.
   const MAXP = 24;
@@ -54,20 +49,15 @@ export function createCellView(scene: THREE.Scene, ctl: Controller, dispenser: D
       t += dt;
       const cell = ctl.cell;
       // Plates.
-      pool.forEach((v, i) => {
-        const p = cell.plates[i];
-        v.visible = !!p;
-        if (!p) return;
-        v.setVariant(cell.variant);
-        v.setPose(p.pose);
-      });
+      plates.update(cell);
 
       // Reader tray + LEDs.
       reader.tray.position.x = cell.tray.x;
       const blink = Math.floor(t * 3) % 2 === 0;
       switch (cell.dispenser.state) {
         case 'dispensing': led(dispenser.led, SIGNAL.manual, blink ? 1.4 : 0.2); break;
-        case 'presenting': led(dispenser.led, SIGNAL.manual, 1.4); break;
+        case 'presenting': case 'loading': case 'returning': led(dispenser.led, SIGNAL.manual, 1.4); break;
+        case 'filling': led(dispenser.led, SIGNAL.manual, blink ? 1.4 : 0.2); break;
         default: led(dispenser.led, SIGNAL.run, cell.plateAt('dispenser') ? 1.4 : 0.5);
       }
       switch (cell.reader.state) {

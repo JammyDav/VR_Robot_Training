@@ -1,5 +1,6 @@
 import type { MdescName } from '../../config/motionSpec';
 import { Emitter } from '../events';
+import { STACKERS } from '../../config/cellLayout';
 
 // The program is a list of steps. The visual sequence and the VAL3-flavoured
 // code are both generated from it; nothing is ever parsed back from text.
@@ -14,7 +15,11 @@ export type Step =
   | { id: number; kind: 'dispense' }
   | { id: number; kind: 'trayOut' }
   | { id: number; kind: 'trayIn' }
-  | { id: number; kind: 'waitRead' };
+  | { id: number; kind: 'waitRead' }
+  | { id: number; kind: 'loop'; count: number }
+  | { id: number; kind: 'endLoop' }
+  | { id: number; kind: 'stackPick'; point: string; speed: MdescName }
+  | { id: number; kind: 'stackPlace'; point: string; speed: MdescName };
 
 export type StepKind = Step['kind'];
 
@@ -29,10 +34,19 @@ export const STEP_PALETTE: Array<{ kind: StepKind; label: string }> = [
   { kind: 'trayOut', label: 'Tray extend' },
   { kind: 'trayIn', label: 'Tray retract' },
   { kind: 'waitRead', label: 'Wait for read' },
+  { kind: 'loop', label: 'Repeat' },
+  { kind: 'endLoop', label: 'End repeat' },
+  { kind: 'stackPick', label: 'Pick from stack' },
+  { kind: 'stackPlace', label: 'Place on stack' },
 ];
 
 export const APPRO_OFFSETS = [50, 100, 150, 200] as const;
 export const WAIT_SECONDS = [0.5, 1, 2, 5] as const;
+export const LOOP_COUNTS = [1, 2, 5, 10, 20] as const;
+/** Stack geometry the generated code refers to. */
+export const STACK_PITCH_MM = 14.35;
+/** Approach height over a stack, from its base: clears the tower top by 30 mm. */
+export const STACK_CLEAR_MM = Math.round((STACKERS.postHeight + 0.03 - STACKERS.baseHeight) * 1000);
 
 export interface ProgramEvents extends Record<string, unknown> {
   changed: Record<string, never>;
@@ -55,6 +69,9 @@ export class Program {
       case 'movel': st = { id, kind, point: defaultPoint, speed: 'mSlow' }; break;
       case 'appro': st = { id, kind, point: defaultPoint, offset: 100, motion: 'J', speed: 'mNomSpeed' }; break;
       case 'wait': st = { id, kind, seconds: 1 }; break;
+      case 'loop': st = { id, kind, count: 20 }; break;
+      case 'stackPick': st = { id, kind, point: 'pStackIn', speed: 'mSlow' }; break;
+      case 'stackPlace': st = { id, kind, point: 'pStackOut', speed: 'mSlow' }; break;
       default: st = { id, kind } as Step;
     }
     this.steps.splice(at, 0, st);
@@ -84,6 +101,16 @@ export class Program {
   load(steps: Step[]) {
     this.steps = steps.map((s) => ({ ...s, id: this.nextId++ }));
     this.changed();
+  }
+
+  /** Repeat / End repeat must pair up. Returns an error message, or null. */
+  structureError(): string | null {
+    let depth = 0;
+    for (const s of this.steps) {
+      if (s.kind === 'loop') depth++;
+      if (s.kind === 'endLoop' && --depth < 0) return 'An End repeat has no matching Repeat above it.';
+    }
+    return depth > 0 ? 'A Repeat has no matching End repeat below it.' : null;
   }
 
   /** Points referenced by the program. */
@@ -118,7 +145,22 @@ export function stepLabel(s: Step): string {
     case 'trayOut': return 'Reader tray extend';
     case 'trayIn': return 'Reader tray retract';
     case 'waitRead': return 'Wait for read';
+    case 'loop': return `Repeat for plates 1–${s.count}`;
+    case 'endLoop': return 'End repeat';
+    case 'stackPick': return `Pick top plate from input stack (${s.point || '—'})`;
+    case 'stackPlace': return `Place plate on output stack (${s.point || '—'})`;
   }
+}
+
+/** Nesting depth of each step (for indenting cards and code). */
+export function stepDepths(steps: Step[]): number[] {
+  let d = 0;
+  return steps.map((s) => {
+    if (s.kind === 'endLoop') d = Math.max(0, d - 1);
+    const here = d;
+    if (s.kind === 'loop') d++;
+    return here;
+  });
 }
 
 const trsfName = (offset: number) => (offset === 100 ? 'trAppro' : `{0,0,-${offset},0,0,0}`);
@@ -131,51 +173,66 @@ export function generateVal3(steps: Step[]): { lines: string[]; stepLine: number
   const lines: string[] = ['begin', `  // ${PROGRAM_TITLE}`];
   const stepLine: number[] = [];
   const pt = (n: string) => n || 'pUndefined';
-  for (const s of steps) {
+  const depths = stepDepths(steps);
+  const loopVar = (d: number) => (d === 0 ? 'nPlate' : `nPlate${d + 1}`);
+  const lvl = (v: string) => `${v} * ${STACK_PITCH_MM}`;
+  steps.forEach((s, i) => {
+    const ind = '  '.repeat(depths[i] + 1);
+    const at = () => stepLine.push(lines.length);
     switch (s.kind) {
-      case 'movej':
-        stepLine.push(lines.length);
-        lines.push(`  movej(${pt(s.point)}, tGripper, ${s.speed})`);
-        break;
-      case 'movel':
-        stepLine.push(lines.length);
-        lines.push(`  movel(${pt(s.point)}, tGripper, ${s.speed})`);
-        break;
+      case 'movej': at(); lines.push(`${ind}movej(${pt(s.point)}, tGripper, ${s.speed})`); break;
+      case 'movel': at(); lines.push(`${ind}movel(${pt(s.point)}, tGripper, ${s.speed})`); break;
       case 'appro':
-        stepLine.push(lines.length);
-        lines.push(`  move${s.motion === 'J' ? 'j' : 'l'}(appro(${pt(s.point)}, ${trsfName(s.offset)}), tGripper, ${s.speed})`);
+        at();
+        lines.push(`${ind}move${s.motion === 'J' ? 'j' : 'l'}(appro(${pt(s.point)}, ${trsfName(s.offset)}), tGripper, ${s.speed})`);
         break;
       case 'open':
       case 'close':
-        lines.push('  waitEndMove()');
-        stepLine.push(lines.length);
-        lines.push(`  ${s.kind}(tGripper)`);
+        lines.push(`${ind}waitEndMove()`);
+        at(); lines.push(`${ind}${s.kind}(tGripper)`);
         break;
       case 'wait':
-        lines.push('  waitEndMove()');
-        stepLine.push(lines.length);
-        lines.push(`  delay(${s.seconds})`);
+        lines.push(`${ind}waitEndMove()`);
+        at(); lines.push(`${ind}delay(${s.seconds})`);
         break;
-      case 'dispense':
-        stepLine.push(lines.length);
-        lines.push('  call dispensePlate()');
-        break;
+      case 'dispense': at(); lines.push(`${ind}call dispensePlate()`); break;
       case 'trayOut':
-        lines.push('  waitEndMove()');
-        stepLine.push(lines.length);
-        lines.push('  dioTrayExtend = true');
+        lines.push(`${ind}waitEndMove()`);
+        at(); lines.push(`${ind}dioTrayExtend = true`);
         break;
       case 'trayIn':
-        lines.push('  waitEndMove()');
-        stepLine.push(lines.length);
-        lines.push('  dioTrayExtend = false');
+        lines.push(`${ind}waitEndMove()`);
+        at(); lines.push(`${ind}dioTrayExtend = false`);
         break;
-      case 'waitRead':
-        stepLine.push(lines.length);
-        lines.push('  wait(dioReadDone == true)');
+      case 'waitRead': at(); lines.push(`${ind}wait(dioReadDone == true)`); break;
+      case 'loop': at(); lines.push(`${ind}for ${loopVar(depths[i])} = 1 to ${s.count}`); break;
+      case 'endLoop': at(); lines.push(`${ind}endFor`); break;
+      case 'stackPick': {
+        const P = pt(s.point);
+        lines.push(`${ind}// Pick the top plate from the input stack`);
+        at(); lines.push(`${ind}nLevel = nStackIn - 1`);
+        lines.push(`${ind}movej(appro(${P}, {0,0,-max(${lvl('nLevel')} + 100, ${STACK_CLEAR_MM}),0,0,0}), tGripper, mNomSpeed)`);
+        lines.push(`${ind}movel(appro(${P}, {0,0,-${lvl('nLevel')},0,0,0}), tGripper, ${s.speed})`);
+        lines.push(`${ind}waitEndMove()`);
+        lines.push(`${ind}close(tGripper)`);
+        lines.push(`${ind}movel(appro(${P}, {0,0,-max(${lvl('nLevel')} + 100, ${STACK_CLEAR_MM}),0,0,0}), tGripper, ${s.speed})`);
+        lines.push(`${ind}nStackIn = nStackIn - 1`);
         break;
+      }
+      case 'stackPlace': {
+        const P = pt(s.point);
+        lines.push(`${ind}// Place the plate on top of the output stack`);
+        at(); lines.push(`${ind}nLevel = nStackOut`);
+        lines.push(`${ind}movej(appro(${P}, {0,0,-max(${lvl('nLevel')} + 100, ${STACK_CLEAR_MM}),0,0,0}), tGripper, mNomSpeed)`);
+        lines.push(`${ind}movel(appro(${P}, {0,0,-${lvl('nLevel')},0,0,0}), tGripper, ${s.speed})`);
+        lines.push(`${ind}waitEndMove()`);
+        lines.push(`${ind}open(tGripper)`);
+        lines.push(`${ind}movel(appro(${P}, {0,0,-max(${lvl('nLevel')} + 100, ${STACK_CLEAR_MM}),0,0,0}), tGripper, ${s.speed})`);
+        lines.push(`${ind}nStackOut = nStackOut + 1`);
+        break;
+      }
     }
-  }
+  });
   lines.push('end');
   return { lines, stepLine };
 }

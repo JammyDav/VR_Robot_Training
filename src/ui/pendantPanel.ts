@@ -118,7 +118,8 @@ export class PendantPanel {
   private programHint() {
     const c = this.ctl, r = c.runner;
     const n = c.program.steps.length;
-    const step = r.active ? ` · step ${Math.min(r.index + 1, n)}/${n}` : '';
+    const it = r.iteration;
+    const step = r.active ? ` · step ${Math.min(r.index + 1, n)}/${n}${it ? ` · plate ${it.i}/${it.count}` : ''}` : '';
     if (r.state === 'running' && c.mode === 'test' && c.enable !== 'enabled') return `Holding${step}: press the enabling device to continue.`;
     if (r.state === 'running') return `Running${step}. PAUSE, STEP or ABORT.`;
     if (r.state === 'paused') return `Paused${step}. RESUME or STEP.`;

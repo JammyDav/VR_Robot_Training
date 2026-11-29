@@ -1,5 +1,6 @@
 import { solvePose } from '../kinematics/ikDls';
-import { dispenserSeat, readerSeat, gripPoseBase, TRAY_OUT } from './geometry';
+import { dispenserSeat, readerSeat, gripPoseBase, TRAY_OUT, stackSeat } from './geometry';
+import { STACKERS } from '../../config/cellLayout';
 import { HOME_DEG, rad } from '../../config/robotSpec';
 import type { Controller } from '../Controller';
 import type { StepKind } from '../program/program';
@@ -9,6 +10,8 @@ import type { StepKind } from '../program/program';
 
 const SEED_DISPENSER = [90, 35, 95, 0, 50, 0];
 const SEED_READER = [-90, 35, 95, 0, 50, 0];
+const SEED_STACK_IN = [32, 40, 100, 0, 40, 0];
+const SEED_STACK_OUT = [-32, 40, 100, 0, 40, 0];
 
 function ik(goal: ReturnType<typeof gripPoseBase>, seedDeg: number[]) {
   const sol = solvePose(seedDeg.map(rad), goal, { maxIter: 300 });
@@ -26,10 +29,13 @@ export function idealPoints(offsetMm = { dispenser: 0, reader: 0 }) {
     pSafe: HOME_DEG.map(rad),
     pDispenser: ik(gripPoseBase(dSeat), SEED_DISPENSER),
     pReader: ik(gripPoseBase(rSeat), SEED_READER),
+    // Stack points are taught at the base (bottom plate); levels are computed from there.
+    pStackIn: ik(gripPoseBase(stackSeat('in', 0)), SEED_STACK_IN),
+    pStackOut: ik(gripPoseBase(stackSeat('out', 0)), SEED_STACK_OUT),
   };
 }
 
-export type StepSpec = [StepKind, Partial<{ point: string; offset: number; motion: 'J' | 'L' }>?];
+export type StepSpec = [StepKind, Partial<{ point: string; offset: number; motion: 'J' | 'L'; count: number }>?];
 
 /**
  * Reference transfer: vertical approach and departure at both nests, folding
@@ -166,5 +172,99 @@ export class DemoLoop {
     if (!c.validated) c.validateForDemo();
     c.runProgram();
     this.wait = 1.5;
+  }
+}
+
+/**
+ * Whole run: plates 1→20 from the input stack, each dispensed into, read, and
+ * stacked on the output stack. The same transfers as the single-plate program,
+ * wrapped in a Repeat with stack pick / place.
+ */
+export const RUN_PROGRAM: StepSpec[] = [
+  ['movej', { point: 'pSafe' }],
+  ['trayOut'],
+  ['loop', { count: STACKERS.capacity }],
+  ['stackPick', { point: 'pStackIn' }],
+  ['movej', { point: 'pSafe' }],
+  // Into the dispenser nest, fill, take it back.
+  ['appro', { point: 'pDispenser', offset: 100, motion: 'J' }],
+  ['movel', { point: 'pDispenser' }],
+  ['open'],
+  ['appro', { point: 'pDispenser', offset: 100, motion: 'L' }],
+  ['dispense'],
+  ['movel', { point: 'pDispenser' }],
+  ['close'],
+  ['appro', { point: 'pDispenser', offset: 100, motion: 'L' }],
+  ['movej', { point: 'pSafe' }],
+  // Onto the reader tray, read, take it back.
+  ['appro', { point: 'pReader', offset: 100, motion: 'J' }],
+  ['movel', { point: 'pReader' }],
+  ['open'],
+  ['appro', { point: 'pReader', offset: 100, motion: 'L' }],
+  ['movej', { point: 'pSafe' }],
+  ['trayIn'],
+  ['waitRead'],
+  ['trayOut'],
+  ['appro', { point: 'pReader', offset: 100, motion: 'J' }],
+  ['movel', { point: 'pReader' }],
+  ['close'],
+  ['appro', { point: 'pReader', offset: 100, motion: 'L' }],
+  ['movej', { point: 'pSafe' }],
+  // Finished plate onto the output stack.
+  ['stackPlace', { point: 'pStackOut' }],
+  ['movej', { point: 'pSafe' }],
+  ['endLoop'],
+  ['trayIn'],
+];
+
+/** Reference points + the 20-plate run, stacks loaded. */
+export function loadRunExample(ctl: Controller) {
+  loadDemo(ctl);
+  ctl.program.loadingExample = true;
+  loadProgram(ctl, RUN_PROGRAM);
+  ctl.program.loadingExample = false;
+  ctl.program.fromExample = true;
+  ctl.cell.loadStacks();
+}
+
+/**
+ * Unattended whole-run demo (?demo=run): runs plates 1→20, then reloads the
+ * input stack and starts again. Same rules as DemoLoop (Local, built-in program
+ * treated as validated, self-recovering, ABORT / E-stop stop it).
+ */
+export class DemoRun {
+  private wait = 1.5;
+  private stopped = false;
+
+  constructor(private ctl: Controller, speed = 0.5) {
+    loadRunExample(ctl);
+    ctl.setMode('local');
+    ctl.speedOverride = speed;
+    ctl.validateForDemo();
+    ctl.demoLoop = true;
+    ctl.runner.events.on('state', (e) => { if (e.state === 'aborted' && !ctl.estop) this.stopped = true; });
+    ctl.events.on('estop', (e) => { if (e.active) this.stopped = true; });
+  }
+
+  update(dt: number) {
+    const c = this.ctl;
+    if (this.stopped) { c.demoLoop = false; return; }
+    if (c.runner.active) return;
+    this.wait -= dt;
+    if (this.wait > 0) return;
+    if (c.fault) {
+      // Unattended recovery: clear the fault and everything in the cell, arm home, jaws open.
+      c.reset();
+      c.cell.reset();
+      c.robot.setJoints(c.points.get('pSafe')!.q);
+      c.robot.gripper.stopAt = null;
+      c.robot.gripper.open();
+    }
+    // Fresh run: plates 1–20 back in the input stack.
+    c.cell.loadStacks();
+    if (c.mode !== 'local') c.setMode('local');
+    if (!c.validated) c.validateForDemo();
+    c.runProgram();
+    this.wait = 3;
   }
 }

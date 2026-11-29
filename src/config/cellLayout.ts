@@ -55,3 +55,17 @@ export const PROGRAM_SCREEN = {
   yaw: Math.atan2(0 - 1.0, 1.05 - 0.88),
   tilt: -0.08, // slight lean back
 } as const;
+
+/**
+ * Plate stackers: input (plates 1→20, plate 1 on top) and output towers on the
+ * bench behind the arm, plates landscape like the nests (A1 back-left).
+ * Short corner guides (like the nest locators) keep the stack square; they sit
+ * below the wrist even when the arm picks the bottom plate.
+ */
+export const STACKERS = {
+  in: { x: -0.2, z: -0.56 },
+  out: { x: 0.2, z: -0.56 },
+  baseHeight: 0.02, // base plate under the first plate
+  capacity: 20,
+  postHeight: 0.06,
+} as const;

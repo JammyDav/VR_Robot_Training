@@ -14,6 +14,60 @@ The example points and program earn **no challenge credit**. Challenges 5–7 ne
 
 Every push to `main` rebuilds and redeploys via GitHub Actions (`.github/workflows/deploy.yml`).
 
+## Whole runs: plates 1 → 20
+
+Two plate stackers sit on the bench behind the robot.
+- **INPUT** (left) starts with plates 1–20, plate 1 on top.
+- **OUTPUT** (right) receives finished plates in order, plate 1 at the bottom.
+
+Each plate carries a number sticker. Its wells change colour as it progresses: neutral when empty, **teal** once filled at the dispenser, **green** once read.
+
+**What happens to each plate:**
+1. It is picked from the input stack.
+2. It is placed in the dispenser nest.
+3. **Dispense** slides it inside the dispenser, fills it, and slides it back out.
+4. It goes onto the reader tray and is read.
+5. It is placed on the output stack.
+
+A whole run takes about **9.6 min at 100 %** (29 s per plate), or about 15 min at 50 %.
+
+**On the program screen:**
+- **Example: 20-plate run** loads the reference run (tap twice).
+- **Load 20 plates** refills the input stack.
+- **Empty stacks** clears everything.
+- The status line and the pendant show **plate n of 20**.
+
+**New program steps (palette):**
+
+| Step | What it does |
+|---|---|
+| **Repeat for plates 1–N … End repeat** | Wraps the per-plate sequence. Select the Repeat card to cycle N between 1, 2, 5, 10 and 20. Steps inside are indented. A Repeat without a matching End repeat (or the reverse) refuses to run. |
+| **Pick from stack** | Picks the **top** plate of the input stack (point `pStackIn`). |
+| **Place on stack** | Places the held plate on **top** of the output stack (point `pStackOut`). |
+
+**How the stack steps work:**
+- They work out the current stack height themselves. You teach just **one point per stacker, at the bottom plate position**, and each level is one plate height (14.35 mm) above it.
+- The arm approaches from above the stacker, then descends vertically.
+- To teach `pStackIn` at the base, press **Empty stacks** first, teach, then **Load 20 plates**.
+- The VAL3-style view shows this as real code would be written, for example:
+
+  ```
+  for nPlate = 1 to 20
+    // Pick the top plate from the input stack
+    nLevel = nStackIn - 1
+    movej(appro(pStackIn, {0,0,-max(nLevel * 14.35 + 100, 70),0,0,0}), tGripper, mNomSpeed)
+    movel(appro(pStackIn, {0,0,-nLevel * 14.35,0,0,0}), tGripper, mSlow)
+    ...
+  endFor
+  ```
+
+**Faults:**
+- An empty input stack.
+- A full output stack.
+- A plate misplaced on a stack (more than 3 mm or 3° off).
+
+**Unattended whole runs:** open **https://jammydav.github.io/VR_Robot_Training/?demo=run** (optional `&speed=` from 5 to 100). It runs plates 1→20 with no enabling device, refills the input stack, and runs again indefinitely. It recovers from faults on its own. ABORT or E-STOP stop it.
+
 ## Demo loop (unattended)
 
 **https://jammydav.github.io/VR_Robot_Training/?demo=loop** runs the plate transfer continuously:

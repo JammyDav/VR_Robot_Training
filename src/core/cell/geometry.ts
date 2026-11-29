@@ -1,5 +1,5 @@
 import { Matrix4, Vector3 } from 'three';
-import { BENCH, DISPENSER, READER, GUARD } from '../../config/cellLayout';
+import { BENCH, DISPENSER, READER, GUARD, STACKERS } from '../../config/cellLayout';
 import { PLATE } from '../../config/plate';
 import { BASE_TO_WORLD, WORLD_TO_BASE } from '../frames';
 
@@ -20,6 +20,16 @@ export function dispenserSeat(out = new Matrix4()) {
 /** Reader tray seat for a given tray carriage local X (0 = retracted … trayOut = extended). */
 export function readerSeat(trayLocalX: number, out = new Matrix4()) {
   return out.makeTranslation(READER.x + trayLocalX, BENCH.topY + TRAY_Y + READER_SEAT_DY, READER.z);
+}
+
+export type StackId = 'in' | 'out';
+/** Vertical pitch of stacked plates. */
+export const STACK_PITCH = PLATE.height;
+
+/** Seat for the plate at `level` in a stack (0 = bottom plate on the base). */
+export function stackSeat(which: StackId, level: number, out = new Matrix4()) {
+  const s = STACKERS[which];
+  return out.makeTranslation(s.x, BENCH.topY + STACKERS.baseHeight + level * STACK_PITCH, s.z);
 }
 
 export const TRAY_IN = 0.03;
@@ -71,6 +81,17 @@ export const STATIC_BOXES: Box[] = [
   box('the guarding', BENCH.x - gx, BENCH.topY, BENCH.z - gz - gt, BENCH.x + gx, BENCH.topY + GUARD.height, BENCH.z - gz + gt),
   box('the guarding', BENCH.x - gx, BENCH.topY, BENCH.z + gz - gt, BENCH.x + gx, BENCH.topY + GUARD.height, BENCH.z + gz + gt),
 ];
+
+// Stackers: base plate and four short corner guides.
+for (const which of ['in', 'out'] as const) {
+  const st = STACKERS[which];
+  const hx = PLATE.length / 2 + 0.012, hz = PLATE.width / 2 + 0.012;
+  STATIC_BOXES.push(box('a plate stacker', st.x - hx, BENCH.topY, st.z - hz, st.x + hx, BENCH.topY + STACKERS.baseHeight, st.z + hz));
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+    const px = st.x + sx * (PLATE.length / 2 + 0.006), pz = st.z + sz * (PLATE.width / 2 + 0.006);
+    STATIC_BOXES.push(box('a plate stacker', px - 0.006, BENCH.topY, pz - 0.006, px + 0.006, BENCH.topY + STACKERS.postHeight, pz + 0.006));
+  }
+}
 
 /** Reader tray carriage as a box, for a given carriage X. */
 export function trayBox(trayLocalX: number): Box {

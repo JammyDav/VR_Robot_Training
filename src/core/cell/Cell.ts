@@ -2,16 +2,18 @@ import { Matrix4, Quaternion, Vector3 } from 'three';
 import { Emitter } from '../events';
 import { PLATE, SEAT_TOLERANCE } from '../../config/plate';
 import { CELL_TIMING } from '../../config/motionSpec';
-import { DISPENSER } from '../../config/cellLayout';
+import { DISPENSER, STACKERS } from '../../config/cellLayout';
 import {
   dispenserSeat, readerSeat, TRAY_IN, TRAY_OUT, TCP_TO_PLATE, PLATE_GRIP_DEPTH,
-  trayZone, landingHeight, DISPENSER_SEAT_Y,
+  trayZone, landingHeight, DISPENSER_SEAT_Y, stackSeat, type StackId,
 } from './geometry';
 import { GRIPPER } from '../../config/toolSpec';
 
-export type PlateOwner = 'presenting' | 'dispenser' | 'tray' | 'gripper' | 'rest' | 'falling';
+export type PlateOwner = 'presenting' | 'dispenser' | 'tray' | 'gripper' | 'rest' | 'falling' | 'stack';
 export type PlateVariant = 'clear' | 'white' | 'black';
 export type Where = 'dispenser' | 'reader';
+export type Seat = Where | 'stackIn' | 'stackOut';
+export type Fill = 'empty' | 'filled' | 'read';
 
 export interface Plate {
   id: number;
@@ -24,19 +26,26 @@ export interface Plate {
   anim: { t: number; from: Matrix4; to: Matrix4; dur: number } | null;
   /** Set when resting misseated in or near a nest. */
   misseat: Where | null;
+  /** Run number shown on the plate's label (0 = unnumbered, e.g. a freshly dispensed plate). */
+  num: number;
+  /** What has been done to it: wells empty, filled at the dispenser, read. */
+  fill: Fill;
+  /** When owner is 'stack': which stacker, and the level (0 = bottom). */
+  stack: StackId | null;
+  level: number;
 }
 
 export interface CellEvents extends Record<string, unknown> {
   fault: { message: string };
   dispensed: Record<string, never>;
-  gripped: { from: Where | 'elsewhere' };
-  released: { where: Where | null; seated: boolean };
+  gripped: { from: Seat | 'elsewhere'; num: number };
+  released: { where: Seat | null; seated: boolean; num: number };
   tray: { state: 'in' | 'out' | 'moving' };
   readStart: Record<string, never>;
   readDone: Record<string, never>;
 }
 
-const MAX_PLATES = 3;
+const MAX_PLATES = STACKERS.capacity + 4;
 const NEAR_H = 0.04;
 const NEAR_V = 0.03;
 const DEG = Math.PI / 180;
@@ -53,14 +62,17 @@ export class Cell {
   readonly events = new Emitter<CellEvents>();
   plates: Plate[] = [];
   variant: PlateVariant = 'clear';
-  dispenser = { state: 'idle' as 'idle' | 'dispensing' | 'presenting', t: 0 };
+  /** idle · dispensing (new plate) · presenting · loading (plate slides in) · filling · returning. */
+  dispenser = { state: 'idle' as 'idle' | 'dispensing' | 'presenting' | 'loading' | 'filling' | 'returning', t: 0 };
   tray = { x: TRAY_IN, target: 'in' as 'in' | 'out' };
   reader = { state: 'idle' as 'idle' | 'reading' | 'done', t: 0 };
   private nextId = 1;
+  private nextNum = 1;
   private pendingGrip: { plate: Plate; grip: Matrix4 } | null = null;
 
   reset() {
     this.plates = [];
+    this.nextNum = 1;
     this.dispenser = { state: 'idle', t: 0 };
     this.tray = { x: TRAY_IN, target: 'in' };
     this.reader = { state: 'idle', t: 0 };
@@ -80,10 +92,54 @@ export class Cell {
   }
   get dispenserBusy() { return this.dispenser.state !== 'idle'; }
 
+  // --- Stackers ----------------------------------------------------------------------
+  stackPlates(which: StackId) {
+    return this.plates.filter((p) => p.owner === 'stack' && p.stack === which).sort((a, b) => a.level - b.level);
+  }
+  stackCount(which: StackId) { return this.stackPlates(which).length; }
+  /** Highest plate number handed out so far (for labels on freshly dispensed plates). */
+  get platesIssued() { return this.nextNum - 1; }
+
+  /** Fill the input stack with plates 1…n (plate 1 on top), emptying everything else except a held plate. */
+  loadStacks(n: number = STACKERS.capacity) {
+    this.plates = this.plates.filter((p) => p.owner === 'gripper');
+    for (let level = 0; level < n; level++) {
+      this.plates.push(this.newPlate('stack', stackSeat('in', level), { num: n - level, stack: 'in', level }));
+    }
+    this.nextNum = n + 1;
+    this.dispenser = { state: 'idle', t: 0 };
+    this.reader = { state: 'idle', t: 0 };
+  }
+
+  private newPlate(owner: PlateOwner, pose: Matrix4, o: Partial<Plate> = {}): Plate {
+    return {
+      id: this.nextId++, owner, pose: pose.clone(), grip: new Matrix4(), anim: null, misseat: null,
+      num: 0, fill: 'empty', stack: null, level: 0, ...o,
+    };
+  }
+
+  private seatOf(p: Plate): Seat | 'elsewhere' {
+    if (p.owner === 'dispenser') return 'dispenser';
+    if (p.owner === 'tray') return 'reader';
+    if (p.owner === 'stack') return p.stack === 'in' ? 'stackIn' : 'stackOut';
+    return 'elsewhere';
+  }
+
   // --- Dispenser ------------------------------------------------------------------
   /** Start a dispense. Returns false if the nest is occupied (nothing to do). */
+  /**
+   * Dispense. With a plate in the nest it slides inside, is filled, and slides
+   * back out. With the nest empty a fresh plate is presented (single-plate lessons).
+   */
   dispense(): boolean {
     if (this.dispenserBusy) return true;
+    const inNest = this.plates.find((p) => p.owner === 'dispenser');
+    if (inNest) {
+      inNest.owner = 'presenting';
+      inNest.anim = { t: 0, from: dispenserSeat(), to: dispenserInside(), dur: CELL_TIMING.present };
+      this.dispenser = { state: 'loading', t: 0 };
+      return true;
+    }
     if (this.nestBlocked('dispenser')) return false;
     this.dispenser = { state: 'dispensing', t: 0 };
     return true;
@@ -130,6 +186,7 @@ export class Cell {
     const inv = m.copy(tcpWorld).invert();
     for (const p of this.plates) {
       if (p.owner === 'gripper' || p.owner === 'falling' || p.owner === 'presenting') continue;
+      if (p.owner === 'stack' && p.level !== this.stackCount(p.stack!) - 1) continue; // only the top plate is reachable
       const rel = m2.multiplyMatrices(inv, p.pose); // plate in TCP frame
       v.setFromMatrixPosition(rel);
       // Plate occupies tool z ∈ [v.z − h, v.z] (its up is −tool Z); fingers occupy [−L, 0].
@@ -158,12 +215,13 @@ export class Cell {
     const g = this.pendingGrip;
     this.pendingGrip = null;
     if (!g) return;
-    const from: Where | 'elsewhere' = g.plate.owner === 'dispenser' ? 'dispenser' : g.plate.owner === 'tray' ? 'reader' : 'elsewhere';
+    const from = this.seatOf(g.plate);
     g.plate.owner = 'gripper';
+    g.plate.stack = null;
     g.plate.grip.copy(g.grip);
     g.plate.misseat = null;
     if (from === 'reader') this.reader = { state: 'idle', t: 0 };
-    this.events.emit('gripped', { from });
+    this.events.emit('gripped', { from, num: g.plate.num });
   }
 
   /** Called as the gripper starts to open: release the held plate, seat it or not. */
@@ -171,9 +229,13 @@ export class Cell {
     this.pendingGrip = null;
     const p = this.held();
     if (!p) return;
-    const seats: Array<{ where: Where; seat: Matrix4 }> = [];
+    const seats: Array<{ where: Seat; seat: Matrix4 }> = [];
     if (!this.nestBlocked('dispenser')) seats.push({ where: 'dispenser', seat: dispenserSeat() });
     if (this.trayState === 'out' && !this.nestBlocked('reader')) seats.push({ where: 'reader', seat: readerSeat(this.tray.x) });
+    for (const which of ['in', 'out'] as const) {
+      const n = this.stackCount(which);
+      if (n < STACKERS.capacity) seats.push({ where: which === 'in' ? 'stackIn' : 'stackOut', seat: stackSeat(which, n) });
+    }
     for (const { where, seat } of seats) {
       p.pose.decompose(v, qa, s);
       v2.setFromMatrixPosition(seat);
@@ -184,18 +246,31 @@ export class Cell {
       const ang = qa.angleTo(qb);
       const ok = horiz <= SEAT_TOLERANCE.position && dy <= SEAT_TOLERANCE.position && dy >= -0.002 && ang <= SEAT_TOLERANCE.angleDeg * DEG;
       if (ok) {
-        p.owner = where === 'dispenser' ? 'dispenser' : 'tray';
-        p.pose.copy(seat); // drops flush into the locators
+        if (where === 'stackIn' || where === 'stackOut') {
+          p.stack = where === 'stackIn' ? 'in' : 'out';
+          p.level = this.stackCount(p.stack);
+          p.owner = 'stack';
+        } else p.owner = where === 'dispenser' ? 'dispenser' : 'tray';
+        p.pose.copy(seat); // drops flush into the locators / onto the stack
         p.misseat = null;
-        this.events.emit('released', { where, seated: true });
+        this.events.emit('released', { where, seated: true, num: p.num });
+        return;
+      }
+      if (where === 'stackIn' || where === 'stackOut') {
+        // Badly placed on a stack: it lands skewed on top of the stack.
+        this.dropPlate(p);
+        p.anim!.to.copy(seat).multiply(m.makeTranslation(dx, 0.004, dz)).multiply(m2.makeRotationZ(4 * DEG));
+        this.events.emit('released', { where, seated: false, num: p.num });
+        const which = where === 'stackIn' ? 'input' : 'output';
+        this.events.emit('fault', { message: 'Plate misplaced on the ' + which + ' stack: offset ' + (horiz * 1000).toFixed(1) + ' mm, angle ' + (ang / DEG).toFixed(1) + '°.' });
         return;
       }
       // Visible misseat: resting offset, riding up on a locator, tilted.
       const yaw = yawOf(qa) - yawOf(qb);
       p.owner = 'rest';
-      p.misseat = where;
+      p.misseat = where as Where;
       p.pose.copy(seat).multiply(m.makeTranslation(dx, 0.0045, dz)).multiply(m2.makeRotationY(yaw)).multiply(m.makeRotationX(3.5 * DEG));
-      this.events.emit('released', { where, seated: false });
+      this.events.emit('released', { where, seated: false, num: p.num });
       const label = where === 'dispenser' ? 'the dispenser nest' : 'the reader tray';
       this.events.emit('fault', {
         message: `Plate misseated in ${label}: offset ${(Math.hypot(horiz, Math.max(0, dy)) * 1000).toFixed(1)} mm, angle ${(ang / DEG).toFixed(1)}° (tolerance ±${SEAT_TOLERANCE.position * 1000} mm / ±${SEAT_TOLERANCE.angleDeg}°).`,
@@ -204,7 +279,7 @@ export class Cell {
     }
     // Not near any available nest: it drops.
     this.dropPlate(p);
-    this.events.emit('released', { where: null, seated: false });
+    this.events.emit('released', { where: null, seated: false, num: p.num });
     this.events.emit('fault', { message: 'Plate released outside a nest. It has dropped.' });
   }
 
@@ -226,13 +301,22 @@ export class Cell {
       d.t += dt;
       if (d.t >= CELL_TIMING.dispense) {
         const seat = dispenserSeat();
-        const inside = new Matrix4().makeTranslation(DISPENSER.x + DISPENSER.width / 2 - PLATE.length / 2 - 0.01, DISPENSER_SEAT_Y + 0.006, DISPENSER.z);
-        if (this.plates.length >= MAX_PLATES) this.plates.splice(this.plates.findIndex((p) => p.owner !== 'gripper'), 1);
-        this.plates.push({
-          id: this.nextId++, owner: 'presenting', pose: inside.clone(), grip: new Matrix4(), misseat: null,
-          anim: { t: 0, from: inside, to: seat.clone(), dur: CELL_TIMING.present },
-        });
+        const inside = dispenserInside();
+        if (this.plates.length >= MAX_PLATES) this.plates.splice(this.plates.findIndex((p) => p.owner !== 'gripper' && p.owner !== 'stack'), 1);
+        const np = this.newPlate('presenting', inside, { fill: 'filled', num: this.nextNum++ });
+        np.anim = { t: 0, from: inside, to: seat.clone(), dur: CELL_TIMING.present };
+        this.plates.push(np);
         this.dispenser = { state: 'presenting', t: 0 };
+      }
+    } else if (d.state === 'filling') {
+      d.t += dt;
+      if (d.t >= CELL_TIMING.dispense) {
+        const p = this.plates.find((x) => x.owner === 'presenting');
+        if (p) {
+          p.fill = 'filled';
+          p.anim = { t: 0, from: dispenserInside(), to: dispenserSeat(), dur: CELL_TIMING.present };
+        }
+        this.dispenser = { state: 'returning', t: 0 };
       }
     }
 
@@ -256,6 +340,8 @@ export class Cell {
       this.reader.t += dt;
       if (this.reader.t >= CELL_TIMING.read) {
         this.reader = { state: 'done', t: 0 };
+        const onTray = this.plateAt('reader');
+        if (onTray) onTray.fill = 'read';
         this.events.emit('readDone', {});
       }
     }
@@ -277,6 +363,13 @@ export class Cell {
           const e = p.owner === 'falling' ? k * k : k * k * (3 - 2 * k);
           lerpPose(a.from, a.to, e, p.pose);
           if (k >= 1) {
+            if (p.owner === 'presenting' && this.dispenser.state === 'loading') {
+              // Inside the dispenser: hold there while it fills.
+              this.dispenser = { state: 'filling', t: 0 };
+              p.anim = { t: 0, from: a.to.clone(), to: a.to.clone(), dur: 1e9 };
+              break;
+            }
+            if (p.owner === 'presenting' && this.dispenser.state === 'filling') break;
             if (p.owner === 'presenting') {
               p.owner = 'dispenser';
               this.dispenser = { state: 'idle', t: 0 };
@@ -289,6 +382,11 @@ export class Cell {
       }
     }
   }
+}
+
+/** Pose of a plate fully inside the dispenser (behind the exit slot). */
+function dispenserInside() {
+  return new Matrix4().makeTranslation(DISPENSER.x + DISPENSER.width / 2 - PLATE.length / 2 - 0.01, DISPENSER_SEAT_Y + 0.006, DISPENSER.z);
 }
 
 /** Angle between a plate-in-TCP transform and the ideal grip, ignoring a 180° flip about the plate's vertical. */

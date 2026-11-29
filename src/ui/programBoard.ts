@@ -2,9 +2,10 @@ import { Panel, setText, UI, type Button } from './kit/Panel';
 import type { Controller } from '../core/Controller';
 import { SUGGESTED_NAMES } from '../core/program/points';
 import {
-  STEP_PALETTE, APPRO_OFFSETS, WAIT_SECONDS, PROGRAM_TITLE, stepLabel, generateVal3, type Step,
+  STEP_PALETTE, APPRO_OFFSETS, WAIT_SECONDS, LOOP_COUNTS, PROGRAM_TITLE, stepLabel, stepDepths, generateVal3, type Step,
 } from '../core/program/program';
 import { BRAND, SIGNAL } from '../config/brand';
+import { STACKERS } from '../config/cellLayout';
 import type { Text } from 'troika-three-text';
 import type { PlateVariant } from '../core/cell/Cell';
 
@@ -28,8 +29,8 @@ const NEXT_VARIANT: Record<PlateVariant, PlateVariant> = { clear: 'white', white
 export interface BoardActions {
   exportCell(): void;
   importCell(): void;
-  /** Replace points + program with the correctly taught reference set. */
-  loadExample(): void;
+  /** Replace points + program with a correctly taught reference set. */
+  loadExample(kind: 'single' | 'run'): void;
 }
 
 export class ProgramBoard {
@@ -81,20 +82,23 @@ export class ProgramBoard {
     SUGGESTED_NAMES.forEach((n, k) => {
       const col = k % 3, row = Math.floor(k / 3);
       this.renameChips.push(P.addButton({
-        label: n, x: COL_P + col * 0.169, y: -0.745 - row * 0.058, w: 0.162, h: 0.05, size: 0.0155,
+        label: n, x: COL_P + col * 0.169, y: -0.745 - row * 0.056, w: 0.162, h: 0.05, size: 0.0155,
         onClick: () => { if (this.renaming !== null) ctl.points.rename(this.renaming, n); this.renaming = null; this.dirty = true; },
       }));
     });
-    this.b.renameCancel = P.addButton({ label: 'Cancel', x: COL_P, y: -0.865, w: 0.162, h: 0.045, size: 0.015, onClick: () => { this.renaming = null; this.dirty = true; } });
+    this.b.renameCancel = P.addButton({ label: 'Cancel', x: COL_P + 0.338, y: -0.857, w: 0.162, h: 0.05, size: 0.015, onClick: () => { this.renaming = null; this.dirty = true; } });
     // Cell controls.
+    this.b.loadStacks = P.addButton({ id: 'loadStacks', label: `Load ${STACKERS.capacity} plates`, x: COL_P, y: -1.04, w: 0.245, h: 0.052, size: 0.017, onClick: () => { if (!ctl.runner.active) ctl.cell.loadStacks(); } });
+    this.b.emptyStacks = P.addButton({ id: 'emptyStacks', label: 'Empty stacks', x: COL_P + 0.255, y: -1.04, w: 0.245, h: 0.052, size: 0.017, onClick: () => { if (!ctl.runner.active) ctl.cell.reset(); } });
     this.b.variant = P.addButton({ label: '', x: COL_P, y: -1.1, w: 0.245, h: 0.055, size: 0.017, onClick: () => { ctl.cell.variant = NEXT_VARIANT[ctl.cell.variant]; } });
     this.b.resetCell = P.addButton({ id: 'resetCell', label: 'Reset cell', x: COL_P + 0.255, y: -1.1, w: 0.245, h: 0.055, size: 0.017, onClick: () => { if (!ctl.runner.active) ctl.cell.reset(); } });
-    P.addText({ text: 'Reset cell clears all plates and retracts the reader tray.', size: 0.0125, font: 'body', color: BRAND.darkGrey, position: [COL_P, -1.165, 0] });
+    this.t.stacks = P.addText({ text: '', size: 0.0125, font: 'body', color: BRAND.darkGrey, maxWidth: W_P, lineHeight: 1.25, position: [COL_P, -1.162, 0] });
 
     // ---- Sequence column ---------------------------------------------------------------
     P.addText({ text: 'SEQUENCE', size: 0.017, font: 'mono', color: BRAND.sage, position: [COL_S, -0.105, 0] });
     // Two-tap confirm: it replaces the learner's points and program.
-    this.b.example = P.addButton({ id: 'loadExample', label: 'Load example program', x: COL_S + 0.13, y: -0.094, w: 0.25, h: 0.036, size: 0.0145, onClick: () => this.loadExample() });
+    this.b.example = P.addButton({ id: 'loadExample', label: 'Example: 1 plate', x: COL_S + 0.115, y: -0.094, w: 0.17, h: 0.036, size: 0.0135, onClick: () => this.loadExample('single') });
+    this.b.exampleRun = P.addButton({ id: 'loadExampleRun', label: 'Example: 20-plate run', x: COL_S + 0.29, y: -0.094, w: 0.195, h: 0.036, size: 0.0135, onClick: () => this.loadExample('run') });
     this.b.scrollUp = P.addButton({ label: '↑', x: COL_S + W_S - 0.11, y: -0.098, w: 0.05, h: 0.03, size: 0.02, onClick: () => { this.scroll = Math.max(0, this.scroll - 5); this.dirty = true; } });
     this.b.scrollDn = P.addButton({ label: '↓', x: COL_S + W_S - 0.055, y: -0.098, w: 0.05, h: 0.03, size: 0.02, onClick: () => { this.scroll += 5; this.dirty = true; } });
     for (let i = 0; i < CARD_ROWS; i++) {
@@ -117,30 +121,30 @@ export class ProgramBoard {
     this.b.eDel = P.addButton({ label: 'Delete step', x: COL_S + 0.292, y: ye2, w: 0.14, h: 0.045, size: 0.015, onClick: () => this.deleteSel() });
     this.b.eClear = P.addButton({ label: 'Clear all', x: COL_S + 0.46, y: ye2, w: 0.14, h: 0.045, size: 0.015, onClick: () => { if (!ctl.runner.active) { ctl.program.clear(); this.selStep = null; } } });
     // Palette (or point chooser in the same space).
-    this.t.paletteTitle = P.addText({ text: '', size: 0.0155, font: 'mono', color: BRAND.sage, position: [COL_S, -0.775, 0] });
+    this.t.paletteTitle = P.addText({ text: '', size: 0.0155, font: 'mono', color: BRAND.sage, position: [COL_S, -0.766, 0] });
     STEP_PALETTE.forEach((s, k) => {
       const col = k % 5, row = Math.floor(k / 5);
       this.palette.push(P.addButton({
-        id: `add:${s.kind}`, label: s.label, x: COL_S + col * 0.1215, y: -0.8 - row * 0.055, w: 0.115, h: 0.049, size: 0.0138,
+        id: `add:${s.kind}`, label: s.label, x: COL_S + col * 0.1215, y: -0.786 - row * 0.05, w: 0.115, h: 0.045, size: 0.0132,
         onClick: () => this.addStep(s.kind),
       }));
     });
-    for (let k = 0; k < 10; k++) {
+    for (let k = 0; k < 15; k++) {
       const col = k % 5, row = Math.floor(k / 5);
       this.chooser.push(P.addButton({
-        label: '', x: COL_S + col * 0.1215, y: -0.8 - row * 0.055, w: 0.115, h: 0.049, size: 0.0135,
+        label: '', x: COL_S + col * 0.1215, y: -0.786 - row * 0.05, w: 0.115, h: 0.045, size: 0.0132,
         onClick: () => this.choosePoint(k),
       }));
     }
     P.anchor('palette', this.palette[0].rect);
     // Transport.
-    const yt = -0.93;
+    const yt = -0.945;
     const tw = 0.143;
-    this.b.run = P.addButton({ id: 'run', label: 'RUN', x: COL_S, y: yt, w: tw, h: 0.06, size: 0.022, color: 0xd9eee3, onClick: () => ctl.runProgram() });
-    this.b.pause = P.addButton({ id: 'pause', label: 'PAUSE', x: COL_S + (tw + 0.009), y: yt, w: tw, h: 0.06, size: 0.022, onClick: () => ctl.pauseProgram() });
-    this.b.step = P.addButton({ id: 'step', label: 'STEP', x: COL_S + 2 * (tw + 0.009), y: yt, w: tw, h: 0.06, size: 0.022, onClick: () => ctl.stepProgram() });
-    this.b.abort = P.addButton({ id: 'abort', label: 'ABORT', x: COL_S + 3 * (tw + 0.009), y: yt, w: tw, h: 0.06, size: 0.022, color: 0xf3dcda, onClick: () => ctl.abortProgram() });
-    this.t.status = P.addText({ text: '', size: 0.0165, font: 'medium', color: UI.text, maxWidth: W_S, lineHeight: 1.3, position: [COL_S, -1.005, 0] });
+    this.b.run = P.addButton({ id: 'run', label: 'RUN', x: COL_S, y: yt, w: tw, h: 0.055, size: 0.022, color: 0xd9eee3, onClick: () => ctl.runProgram() });
+    this.b.pause = P.addButton({ id: 'pause', label: 'PAUSE', x: COL_S + (tw + 0.009), y: yt, w: tw, h: 0.055, size: 0.022, onClick: () => ctl.pauseProgram() });
+    this.b.step = P.addButton({ id: 'step', label: 'STEP', x: COL_S + 2 * (tw + 0.009), y: yt, w: tw, h: 0.055, size: 0.022, onClick: () => ctl.stepProgram() });
+    this.b.abort = P.addButton({ id: 'abort', label: 'ABORT', x: COL_S + 3 * (tw + 0.009), y: yt, w: tw, h: 0.055, size: 0.022, color: 0xf3dcda, onClick: () => ctl.abortProgram() });
+    this.t.status = P.addText({ text: '', size: 0.0165, font: 'medium', color: UI.text, maxWidth: W_S, lineHeight: 1.3, position: [COL_S, -1.012, 0] });
 
     // ---- Code column -------------------------------------------------------------------
     P.addText({ text: 'VAL3-STYLE VIEW', size: 0.017, font: 'mono', color: BRAND.sage, position: [COL_C, -0.105, 0] });
@@ -163,16 +167,17 @@ export class ProgramBoard {
   }
 
   private exampleArmedUntil = 0;
-  private loadExample() {
+  private exampleArmed: 'single' | 'run' = 'single';
+  private loadExample(kind: 'single' | 'run') {
     if (this.ctl.runner.active) return;
     const now = performance.now();
-    if (now < this.exampleArmedUntil) {
+    if (now < this.exampleArmedUntil && this.exampleArmed === kind) {
       this.exampleArmedUntil = 0;
-      this.actions.loadExample();
+      this.actions.loadExample(kind);
       this.selStep = null;
       this.scroll = 0;
       this.dirty = true;
-    } else this.exampleArmedUntil = now + 4000;
+    } else { this.exampleArmedUntil = now + 4000; this.exampleArmed = kind; }
   }
 
   // --- actions -------------------------------------------------------------------
@@ -209,6 +214,7 @@ export class ProgramBoard {
     if (!s || this.ctl.runner.active) return;
     const prog = this.ctl.program;
     if (what === 'offset' && s.kind === 'appro') prog.update(s.id, { offset: APPRO_OFFSETS[(APPRO_OFFSETS.indexOf(s.offset as never) + 1) % APPRO_OFFSETS.length] });
+    else if (what === 'offset' && s.kind === 'loop') prog.update(s.id, { count: LOOP_COUNTS[(LOOP_COUNTS.indexOf(s.count as never) + 1) % LOOP_COUNTS.length] });
     else if (what === 'offset' && s.kind === 'wait') prog.update(s.id, { seconds: WAIT_SECONDS[(WAIT_SECONDS.indexOf(s.seconds as never) + 1) % WAIT_SECONDS.length] });
     else if (what === 'motion' && s.kind === 'appro') prog.update(s.id, { motion: s.motion === 'J' ? 'L' : 'J' });
     else if (what === 'speed' && 'speed' in s) prog.update(s.id, { speed: s.speed === 'mNomSpeed' ? 'mSlow' : 'mNomSpeed' });
@@ -233,9 +239,16 @@ export class ProgramBoard {
     this.b.abort.setEnabled(running);
     this.b.variant.setLabel(VARIANT_LABEL[ctl.cell.variant]);
     const armed = performance.now() < this.exampleArmedUntil;
-    this.b.example.setLabel(armed ? 'Tap again: replaces your work' : 'Load example program');
-    this.b.example.setBaseColor(armed ? 0xfbefd8 : UI.button);
+    const armS = armed && this.exampleArmed === 'single', armR = armed && this.exampleArmed === 'run';
+    this.b.example.setLabel(armS ? 'Tap again to replace' : 'Example: 1 plate');
+    this.b.example.setBaseColor(armS ? 0xfbefd8 : UI.button);
     this.b.example.setEnabled(!running);
+    this.b.exampleRun.setLabel(armR ? 'Tap again to replace' : 'Example: 20-plate run');
+    this.b.exampleRun.setBaseColor(armR ? 0xfbefd8 : UI.button);
+    this.b.exampleRun.setEnabled(!running);
+    this.b.loadStacks.setEnabled(!running);
+    this.b.emptyStacks.setEnabled(!running);
+    setText(this.t.stacks, `Stacks: input ${ctl.cell.stackCount('in')} · output ${ctl.cell.stackCount('out')}. Empty stacks / Reset cell clear all plates and retract the tray.`);
     this.b.resetCell.setEnabled(!running);
     this.b.record.setEnabled(ctl.mode === 'manual');
     setText(this.t.status, this.statusLine(), ctl.fault ? SIGNAL.fault : UI.text);
@@ -266,6 +279,7 @@ export class ProgramBoard {
       this.scroll = Math.max(0, Math.min(ctl.runner.index - 2, steps.length - CARD_ROWS));
     }
     const vis = this.visibleSteps();
+    const depths = stepDepths(steps);
     this.cards.forEach((c, i) => {
       const s = vis[i];
       c.btn.setVisible(!!s || (i === 0 && !steps.length));
@@ -275,7 +289,10 @@ export class ProgramBoard {
       c.btn.setBaseColor(current ? 0xc9ecd9 : UI.button);
       const onDark = !!s && s.id === this.selStep;
       setText(c.num, s ? String(idx + 1).padStart(2, '0') : '', onDark ? 0xdfeee8 : BRAND.sage);
-      setText(c.label, s ? stepLabel(s) : (i === 0 ? 'Empty program: add steps below, or press Load example program' : ''), onDark ? 0xffffff : UI.text);
+      const depth = s ? depths[idx] : 0;
+      c.label.position.x = COL_S + 0.052 + depth * 0.025;
+      if (s && (s.kind === 'loop' || s.kind === 'endLoop') && !current) c.btn.setBaseColor(0xdde8e4);
+      setText(c.label, s ? stepLabel(s) : (i === 0 ? 'Empty program: add steps below, or load an example' : ''), onDark ? 0xffffff : UI.text);
     });
     this.b.scrollUp.setVisible(steps.length > CARD_ROWS);
     this.b.scrollDn.setVisible(steps.length > CARD_ROWS);
@@ -285,10 +302,11 @@ export class ProgramBoard {
     const hasPoint = !!s && 'point' in s;
     this.b.ePoint.setVisible(hasPoint);
     if (hasPoint) this.b.ePoint.setLabel(`Point: ${(s as { point: string }).point || '— choose'}`);
-    const offsetish = !!s && (s.kind === 'appro' || s.kind === 'wait');
+    const offsetish = !!s && (s.kind === 'appro' || s.kind === 'wait' || s.kind === 'loop');
     this.b.eOffset.setVisible(offsetish);
     if (s?.kind === 'appro') this.b.eOffset.setLabel(`${s.offset} mm`);
     if (s?.kind === 'wait') this.b.eOffset.setLabel(`${s.seconds} s`);
+    if (s?.kind === 'loop') this.b.eOffset.setLabel(`${s.count} times`);
     this.b.eMotion.setVisible(s?.kind === 'appro');
     if (s?.kind === 'appro') this.b.eMotion.setLabel(s.motion === 'J' ? 'MoveJ' : 'MoveL');
     this.b.eSpeed.setVisible(!!s && 'speed' in s);
@@ -321,7 +339,8 @@ export class ProgramBoard {
     if (c.estop) return 'EMERGENCY STOP. Release the enabling device and press RESET on the pendant.';
     if (c.fault) return `FAULT: ${c.fault}`;
     const n = c.program.steps.length;
-    const where = n ? `step ${Math.min(r.index + 1, n)} of ${n}` : 'no steps';
+    const it = r.iteration;
+    const where = (n ? `step ${Math.min(r.index + 1, n)} of ${n}` : 'no steps') + (it ? ` · plate ${it.i} of ${it.count}` : '');
     switch (r.state) {
       case 'running': {
         if (c.mode === 'test' && c.enable !== 'enabled') return `Running ${where}. Holding: press the enabling device to continue.`;

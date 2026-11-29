@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import type { Materials } from './materials';
 import { mesh, box, rbox, cyl, group } from './build';
 import { buildNest } from './nest';
-import { BENCH, DISPENSER, READER, GUARD } from '../config/cellLayout';
+import { BENCH, DISPENSER, READER, GUARD, STACKERS } from '../config/cellLayout';
+import { PLATE } from '../config/plate';
+import { TextGroup } from '../ui/text';
 import { SIGNAL } from '../config/brand';
 
 export interface StatusLed {
@@ -187,4 +189,29 @@ export function setBeacon(b: BeaconHandles, state: BeaconState, t: number) {
   setTier(b.amber, state === 'manual');
   // Fault / E-stop flashes at 2 Hz, fully on / fully off.
   setTier(b.red, state === 'fault' && Math.floor(t * 4) % 2 === 0);
+}
+
+/** Input and output plate stackers: base plate, four short corner guides, a label. */
+export function buildStackers(root: THREE.Object3D, M: Materials) {
+  for (const which of ['in', 'out'] as const) {
+    const st = STACKERS[which];
+    const g = group(root, st.x, BENCH.topY, st.z, 0, `stacker-${which}`);
+    const hx = PLATE.length / 2 + 0.012, hz = PLATE.width / 2 + 0.012;
+    mesh(rbox(hx * 2, STACKERS.baseHeight, hz * 2, 0.004), M.instrumentGrey, g, 0, STACKERS.baseHeight / 2, 0, 0, 0, 0, true);
+    mesh(box(hx * 2 - 0.01, 0.002, hz * 2 - 0.01), M.frameDark, g, 0, STACKERS.baseHeight + 0.001, 0);
+    // L-shaped corner guides (same idea as the nest locators, taller).
+    const h = STACKERS.postHeight, t = 0.005, arm = 0.02;
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      const cx = sx * (PLATE.length / 2 + 0.0035), cz = sz * (PLATE.width / 2 + 0.0035);
+      mesh(box(t, h, arm), M.aluminium, g, cx, h / 2, cz - sz * arm / 2 + sz * t / 2, 0, 0, 0, true);
+      mesh(box(arm, h, t), M.aluminium, g, cx - sx * arm / 2 + sx * t / 2, h / 2, cz, 0, 0, 0, true);
+    }
+    // Front label plate (faces the operator).
+    mesh(box(0.07, 0.014, 0.002), which === 'in' ? M.brandGreen : M.frameDark, g, 0, STACKERS.baseHeight / 2, hz + 0.0012);
+    const label = new TextGroup();
+    label.userData.dynamic = true;
+    label.position.set(0, STACKERS.baseHeight / 2, hz + 0.0025);
+    label.addText({ text: which === 'in' ? 'INPUT' : 'OUTPUT', size: 0.0085, font: 'semibold', color: 0xffffff, anchorX: 'center', anchorY: 'middle' });
+    g.add(label);
+  }
 }

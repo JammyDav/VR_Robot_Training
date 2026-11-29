@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { createMaterials } from './scene/materials';
 import { StaticBatcher } from './scene/StaticBatcher';
 import { buildLab, updateClock } from './scene/lab';
-import { buildDispenser, buildReader, buildBeacon, setBeacon } from './scene/instruments';
+import { buildDispenser, buildReader, buildBeacon, setBeacon, buildStackers } from './scene/instruments';
 import { buildBoards } from './scene/boards';
 import { setupLighting } from './scene/lighting';
 import { buildRobot } from './scene/robotRig';
@@ -19,7 +19,7 @@ import { DesktopInput } from './input/desktopInput';
 import { createHud } from './ui/hud';
 import { createCellView } from './scene/cellView';
 import { bindPersistence, exportCell, importCell } from './core/persistence';
-import { loadDemo, DemoLoop } from './core/cell/demo';
+import { loadDemo, DemoLoop, DemoRun, loadRunExample } from './core/cell/demo';
 import { Challenges } from './core/challenges';
 import { CellAudio } from './fx/audio';
 import { MAX_SPEED_RAD } from './config/robotSpec';
@@ -55,6 +55,7 @@ const lab = buildLab(staging, M);
 const dispenser = buildDispenser(staging, M);
 const reader = buildReader(staging, M);
 const beacon = buildBeacon(staging, M);
+buildStackers(staging, M);
 const boards = buildBoards(staging, M);
 
 const batcher = new StaticBatcher();
@@ -77,12 +78,11 @@ const perf = new PerfHud(document.getElementById('perf')!, camera);
 bindPersistence(ctl);
 // ?demo: preload correctly taught points and the reference transfer program.
 const params = new URLSearchParams(location.search);
-let demoLoop: DemoLoop | null = null;
-if (params.get('demo') === 'loop') {
-  // Unattended loop: ?demo=loop[&speed=50]
-  const pct = Number(params.get('speed') ?? 50);
-  demoLoop = new DemoLoop(ctl, Math.min(1, Math.max(0.05, (Number.isFinite(pct) ? pct : 50) / 100)));
-} else if (params.has('demo')) loadDemo(ctl);
+let demoLoop: DemoLoop | DemoRun | null = null;
+const demoSpeed = () => { const pct = Number(params.get('speed') ?? 50); return Math.min(1, Math.max(0.05, (Number.isFinite(pct) ? pct : 50) / 100)); };
+if (params.get('demo') === 'loop') demoLoop = new DemoLoop(ctl, demoSpeed()); // ?demo=loop[&speed=50]: one plate back and forth
+else if (params.get('demo') === 'run') demoLoop = new DemoRun(ctl, demoSpeed()); // ?demo=run[&speed=50]: plates 1→20, repeated
+else if (params.has('demo')) loadDemo(ctl);
 const logic = new PendantLogic(ctl, {
   recordPoint: () => ctl.recordPoint(),
   moveToPoint: (held) => ctl.moveToPoint(held),
@@ -95,7 +95,7 @@ const desktopInput = new DesktopInput();
 const input = emptyInput();
 const hud = createHud({
   ctl, logic, xr, rig, boards, scene, camera, dom: renderer.domElement,
-  board: { exportCell: () => exportCell(ctl), importCell: () => { void importCell(ctl); }, loadExample: () => loadDemo(ctl) },
+  board: { exportCell: () => exportCell(ctl), importCell: () => { void importCell(ctl); }, loadExample: (k) => (k === 'run' ? loadRunExample(ctl) : loadDemo(ctl)) },
   challenges, audio,
 });
 
